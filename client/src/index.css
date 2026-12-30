@@ -311,3 +311,103 @@ html, body, #root {
 .product-link:hover {
   background-color: #005fa3;
 }
+
+.chat-header h3 {
+  margin: 0;
+}
+
+.chat-subtitle {
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.bot-response {
+  line-height: 1.6;
+}
+
+.bot-response p {
+  margin: 6px 0;
+}
+
+.bot-response h1,
+.bot-response h2,
+.bot-response h3 {
+  margin-top: 14px;
+  margin-bottom: 6px;
+  color: #174ea6;
+}
+
+.bot-response h3 {
+  font-size: 15px;
+}
+
+.bot-response ul,
+.bot-response ol {
+  margin: 8px 0;
+  padding-left: 20px;
+}
+
+.bot-response li {
+  margin-bottom: 6px;
+}
+
+.bot-response strong {
+  color: #1a365d;
+}
+
+.rag-sources {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid #e2e8f0;
+}
+
+.sources-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #0051cc;
+  margin-bottom: 8px;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.source-card {
+  background: #f4f8ff;
+  border: 1px solid #dbeafe;
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-top: 7px;
+}
+
+.source-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: #1e3a8a;
+}
+
+.source-meta {
+  font-size: 10px;
+  margin-top: 3px;
+  color: #64748b;
+}
+
+.source-origin {
+  margin-top: 3px;
+  font-size: 10px;
+  color: #94a3b8;
+}
+
+.rag-note {
+  margin-top: 10px !important;
+  font-size: 11px;
+  color: #718096 !important;
+}
+
+.typing-label {
+  font-size: 10px;
+  color: #718096;
+}
+
+.error-message {
+  border-color: #fecaca;
+  background: #fff7f7;
+}

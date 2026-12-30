@@ -1,19 +1,116 @@
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import dotenv from "dotenv";
+
 import { createError } from "../error.js";
 import User from "../models/User.js";
 import Workout from "../models/Workout.js";
-import { GoogleGenerativeAI } from "@google/generative-ai";
+
+import { GoogleGenAI } from "@google/genai";
+import { buildRAGContext } from "../services/rag/ragService.js";
 import { mailsender } from "./mailsender.js";
 
 dotenv.config();
 
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_KEY);
-
-const model = genAI.getGenerativeModel({
-  model: "gemini-1.5-flash",
+const ai = new GoogleGenAI({
+  apiKey: process.env.GEMINI_KEY,
 });
+
+const GENERATION_MODEL = "gemini-3.8-flash";
+
+
+// ====================================================
+// GEMINI RETRY HELPER
+// ====================================================
+
+const GENERATION_MODELS = [
+  "gemini-3.8-flash",
+  "gemini-3.6-flash",
+  "gemini-3.5-flash-lite",
+];
+
+const sleep = (ms) =>
+  new Promise((resolve) =>
+    setTimeout(resolve, ms)
+  );
+
+const generateWithRetry = async (prompt) => {
+  let lastError = null;
+
+  for (const modelName of GENERATION_MODELS) {
+    console.log(
+      `Trying Gemini model: ${modelName}`
+    );
+
+    // 2 attempts per model
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const result =
+          await ai.models.generateContent({
+            model: modelName,
+            contents: prompt,
+          });
+
+        if (!result?.text) {
+          throw new Error(
+            "Gemini returned an empty response"
+          );
+        }
+
+        console.log(
+          `Gemini success with: ${modelName}`
+        );
+
+        return result.text;
+      } catch (error) {
+        lastError = error;
+
+        const status =
+          error?.status ||
+          error?.error?.code;
+
+        const message =
+          error?.message || "";
+
+        const isTemporaryError =
+          status === 503 ||
+          status === 429 ||
+          message.includes("503") ||
+          message.includes("429") ||
+          message.includes("UNAVAILABLE") ||
+          message.includes(
+            "RESOURCE_EXHAUSTED"
+          ) ||
+          message.includes(
+            "high demand"
+          );
+
+        // Don't silently fallback for actual coding/auth errors
+        if (!isTemporaryError) {
+          throw error;
+        }
+
+        // Retry same model once
+        if (attempt === 0) {
+          console.log(
+            `${modelName} busy. Retrying in 2s...`
+          );
+
+          await sleep(2000);
+        }
+      }
+    }
+
+    console.log(
+      `${modelName} unavailable. Trying fallback model...`
+    );
+  }
+
+  throw lastError ||
+    new Error(
+      "All Gemini models are currently unavailable"
+    );
+};
 
 // ====================================================
 // COMMON HELPER
@@ -1253,10 +1350,7 @@ export const editDietPlan = async (
   try {
     const userId = req.user.id;
 
-    const user =
-      await User.findById(
-        userId
-      );
+    const user = await User.findById(userId);
 
     if (!user) {
       return next(
@@ -1271,8 +1365,7 @@ export const editDietPlan = async (
 
     if (
       !params ||
-      Object.keys(params).length ===
-        0
+      Object.keys(params).length === 0
     ) {
       return next(
         createError(
@@ -1284,6 +1377,7 @@ export const editDietPlan = async (
 
     const IMAGE_MAP = `
 Use exactly these Freepik URLs when the meal name mentions:
+
 - eggs → https://img.freepik.com/premium-photo/close-up-beautiful-fresh-brown-chicken-eggs_295969-53.jpg
 - oats → https://img.freepik.com/free-photo/rolled-oats-healthy-breakfast-cereal-oat-flakes-bowl-isolated-white-background_123827-35208.jpg
 - banana → https://img.freepik.com/free-photo/bananas-white-background_1187-1671.jpg
@@ -1301,8 +1395,7 @@ Use exactly these Freepik URLs when the meal name mentions:
 - avocado → https://img.freepik.com/free-photo/avocado-products-made-from-avocados-food-nutrition-concept_1150-26278.jpg
 `;
 
-    function buildPrompt(params) {
-      return `
+    const buildPrompt = (params) => `
 You are a diet-planner assistant.
 
 Generate a 7-day weekly diet plan strictly as a valid JSON array.
@@ -1345,60 +1438,15 @@ ${IMAGE_MAP}
 
 Customize the plan based on:
 
-\`\`\`json
-${JSON.stringify(
-  params,
-  null,
-  2
-)}
-\`\`\`
+${JSON.stringify(params, null, 2)}
 
 Return only the valid JSON array inside a code block.
 `;
-    }
 
-    const prompt =
-      buildPrompt(params);
+    const prompt = buildPrompt(params);
 
-    const aiResponse =
-      await model.generateContent(
-        prompt
-      );
-
-    const candidates =
-      aiResponse?.response?.candidates;
-
-    if (
-      !candidates ||
-      candidates.length === 0
-    ) {
-      return next(
-        createError(
-          502,
-          "No candidates returned from Gemini"
-        )
-      );
-    }
-
-    const parts =
-      candidates[0]
-        ?.content
-        ?.parts;
-
-    if (
-      !parts ||
-      parts.length === 0
-    ) {
-      return next(
-        createError(
-          502,
-          "No content parts in Gemini response"
-        )
-      );
-    }
-
-    const text =
-      parts[0]?.text;
+    // New Gemini SDK + retry
+    const text = await generateWithRetry(prompt);
 
     if (!text) {
       return next(
@@ -1409,28 +1457,25 @@ Return only the valid JSON array inside a code block.
       );
     }
 
-    const codeBlockMatch =
-      text.match(
-        /```(?:\w+)?\n([\s\S]*?)```/
-      );
+    const codeBlockMatch = text.match(
+      /```(?:json)?\s*([\s\S]*?)```/i
+    );
 
-    if (!codeBlockMatch) {
-      return next(
-        createError(
-          502,
-          "No code block found in Gemini response"
-        )
-      );
+    let jsonText;
+
+    if (codeBlockMatch) {
+      jsonText =
+        codeBlockMatch[1].trim();
+    } else {
+      // Fallback if Gemini returns raw JSON
+      jsonText = text.trim();
     }
-
-    const code =
-      codeBlockMatch[1].trim();
 
     let weeklyDietPlan;
 
     try {
       weeklyDietPlan =
-        JSON.parse(code);
+        JSON.parse(jsonText);
 
       if (
         !Array.isArray(
@@ -1441,12 +1486,12 @@ Return only the valid JSON array inside a code block.
           "Parsed value is not an array"
         );
       }
-    } catch (e) {
+    } catch (error) {
       return next(
         createError(
           502,
           "Invalid JSON from Gemini: " +
-            e.message
+            error.message
         )
       );
     }
@@ -1466,8 +1511,13 @@ Return only the valid JSON array inside a code block.
     return res.status(200).json({
       weeklyDietPlan,
     });
-  } catch (err) {
-    next(err);
+  } catch (error) {
+    console.error(
+      "Diet Plan Error:",
+      error
+    );
+
+    next(error);
   }
 };
 
@@ -1482,22 +1532,6 @@ export const chatWithBot = async (
 ) => {
   try {
     const userId = req.user.id;
-
-    // Never fetch password for AI context
-    const user =
-      await User.findById(
-        userId
-      ).select("-password");
-
-    if (!user) {
-      return next(
-        createError(
-          404,
-          "User not found"
-        )
-      );
-    }
-
     const { query } = req.body;
 
     if (
@@ -1512,43 +1546,86 @@ export const chatWithBot = async (
       );
     }
 
+    // Personal data + vector search knowledge
+    const ragContext =
+      await buildRAGContext(
+        userId,
+        query
+      );
+
     const prompt = `
-You are a professional fitness and diet assistant.
+You are FitTrack AI, a personalized fitness and nutrition assistant.
 
-Help the user with personalized advice about:
-- workouts
-- exercises
-- fitness
-- nutrition
-- healthy diet habits
+Answer the user's question using:
+1. Their personal workout history.
+2. Their profile and diet information when relevant.
+3. The retrieved fitness knowledge provided below.
 
-User profile:
+Rules:
+- Do not invent personal workout data.
+- Use the retrieved fitness knowledge when relevant.
+- Base personalized advice on the user's actual workout history.
+- If information is missing, say that clearly.
+- Keep the answer clear, practical, and concise.
 
+USER PROFILE:
 ${JSON.stringify(
-  user,
+  ragContext.user,
   null,
   2
 )}
 
-User question:
+RECENT WORKOUT HISTORY:
+${JSON.stringify(
+  ragContext.workouts,
+  null,
+  2
+)}
 
+RETRIEVED FITNESS KNOWLEDGE:
+${JSON.stringify(
+  ragContext.knowledge,
+  null,
+  2
+)}
+
+USER QUESTION:
 "${query}"
-
-Give a helpful, clear, direct and friendly answer.
 `;
 
-    const result =
-      await model.generateContent(
-        prompt
-      );
-
+    // Gemini generation with automatic retry
     const response =
-      result.response.text();
+      await generateWithRetry(prompt);
+
+    if (!response) {
+      return next(
+        createError(
+          502,
+          "No response generated by Gemini"
+        )
+      );
+    }
+
+    const sources =
+      ragContext.knowledge.map(
+        (item) => ({
+          title: item.title,
+          category: item.category,
+          source: item.source,
+          score: item.score,
+        })
+      );
 
     return res.status(200).json({
       response,
+      sources,
     });
   } catch (error) {
+    console.error(
+      "RAG Chat Error:",
+      error
+    );
+
     next(error);
   }
 };
